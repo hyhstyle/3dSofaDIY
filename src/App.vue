@@ -1,8 +1,24 @@
-<template>
+git config --global user.email "364861384@qq.com"<template>
   <div class="home">
       <div class="header">
         <div class="title">
           3D家具个性化定制应用
+        </div>
+        <div class="undo-redo-controls">
+          <button class="undo-btn" @click="undo" :disabled="!canUndo()" title="撤销 (Ctrl+Z)">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <polyline points="16 14 9 7 2 14"></polyline>
+              <path d="M9 18V7"></path>
+            </svg>
+            撤销
+          </button>
+          <button class="redo-btn" @click="redo" :disabled="!canRedo()" title="重做 (Ctrl+Y 或 Ctrl+Shift+Z)">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <polyline points="8 14 15 7 22 14"></polyline>
+              <path d="M15 18V7"></path>
+            </svg>
+            重做
+          </button>
         </div>
       </div>
        <div class="content">
@@ -44,6 +60,9 @@
             <strong>&nbsp;滚轮缩放&nbsp;</strong> 可放大缩小;
             <strong>&nbsp;色卡滑动&nbsp;</strong> 查看更多
           </p>
+          <p>
+            <strong>Ctrl+Z</strong> 撤销; <strong>Ctrl+Y</strong> 重做
+          </p>
         </div>
       </div>
       </div>
@@ -62,7 +81,11 @@
     var theModel; //定义模型
     let canvasDom = ref(null);
     var camera; //定义相机
-    var activeOption =ref("Object_6");   
+    var activeOption =ref("Object_6");
+    
+    const undoHistory = ref([]);
+    const redoHistory = ref([]);
+    const MAX_HISTORY = 50;   
     const MODEL_PATH = "./static/model/sofa_chair.glb";        //沙发模型地址
     const BACKGROUND_COLOR = 0xf1f1f1;                  //场景背景
     const INITIAL_MTL = new THREE.MeshPhongMaterial({   // 定义一个默认沙发材质material
@@ -335,37 +358,92 @@
         }
       })   
     }
-    // 点击色卡给选中的子模型切换贴图或颜色
-  const selectColor=(item)=>{
-      let color = item
-      let new_mtl;
-  
-      if (color.texture) {
-        let txt = new THREE.TextureLoader().load(color.texture);
-  
-        txt.repeat.set(color.size[0], color.size[1], color.size[2]);
+    const createMaterialFromColor = (item) => {
+      if (item.texture) {
+        let txt = new THREE.TextureLoader().load(item.texture);
+        txt.repeat.set(item.size[0], item.size[1], item.size[2]);
         txt.wrapS = THREE.RepeatWrapping;
         txt.wrapT = THREE.RepeatWrapping;
-  
-        new_mtl = new THREE.MeshPhongMaterial({
+        return new THREE.MeshPhongMaterial({
           map: txt,
-          shininess: color.shininess ? color.shininess : 10,
+          shininess: item.shininess ? item.shininess : 10,
         });
       } else {
-        new_mtl = new THREE.MeshPhongMaterial({
-          color: parseInt("0x" + color.color),
-          shininess: color.shininess ? color.shininess : 10,
+        return new THREE.MeshPhongMaterial({
+          color: parseInt("0x" + item.color),
+          shininess: item.shininess ? item.shininess : 10,
         });
       }
-  
+    }
+
+    const getCurrentMaterial = (partId) => {
+      let material = null;
       theModel.traverse((o) => {
-        if (o.isMesh && o.nameID != null) {
-          if (o.nameID == activeOption.value) {
-            o.material = new_mtl;
-          }
+        if (o.isMesh && o.nameID === partId) {
+          material = o.material;
         }
       });
-  }
+      return material;
+    }
+
+    const applyMaterialToPart = (partId, mtl) => {
+      theModel.traverse((o) => {
+        if (o.isMesh && o.nameID === partId) {
+          o.material = mtl;
+        }
+      });
+    }
+
+    const undoAction = (action) => {
+      applyMaterialToPart(action.partId, action.oldMaterial);
+    }
+
+    const redoAction = (action) => {
+      applyMaterialToPart(action.partId, action.newMaterial);
+    }
+
+    const canUndo = () => undoHistory.value.length > 0;
+    const canRedo = () => redoHistory.value.length > 0;
+
+    const undo = () => {
+      if (!canUndo()) return;
+      const action = undoHistory.value.pop();
+      undoAction(action);
+      redoHistory.value.push(action);
+    }
+
+    const redo = () => {
+      if (!canRedo()) return;
+      const action = redoHistory.value.pop();
+      redoAction(action);
+      undoHistory.value.push(action);
+    }
+
+    const addToHistory = (action) => {
+      undoHistory.value.push(action);
+      redoHistory.value = [];
+      if (undoHistory.value.length > MAX_HISTORY) {
+        undoHistory.value.shift();
+      }
+    }
+
+    const selectColor=(item)=>{
+      if (!activeOption.value) return;
+      
+      const oldMaterial = getCurrentMaterial(activeOption.value);
+      if (!oldMaterial) return;
+      
+      const newMaterial = createMaterialFromColor(item);
+      applyMaterialToPart(activeOption.value, newMaterial);
+      
+      const action = {
+        type: 'color_change',
+        partId: activeOption.value,
+        oldMaterial: oldMaterial,
+        newMaterial: newMaterial
+      };
+      addToHistory(action);
+    }
   
   
   onMounted(() => {
@@ -523,8 +601,26 @@
         loaded = true;
       }
     }
-  
-  
+
+    function handleKeydown(e) {
+      if (e.ctrlKey || e.metaKey) {
+        if (e.key === 'z' || e.key === 'Z') {
+          if (e.shiftKey) {
+            e.preventDefault();
+            redo();
+          } else {
+            e.preventDefault();
+            undo();
+          }
+        } else if (e.key === 'y' || e.key === 'Y') {
+          e.preventDefault();
+          redo();
+        }
+      }
+    }
+    window.addEventListener('keydown', handleKeydown);
+
+
   });
   </script>
   
@@ -541,12 +637,40 @@
     height:60px;
     width: 100%;
     background:#333;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
   }
   .header .title{
     line-height: 60px;
     color: #fff;
     padding:0 20px;
     font-size: 20px;
+  }
+  .undo-redo-controls {
+    display: flex;
+    gap: 8px;
+    padding: 0 20px;
+  }
+  .undo-btn, .redo-btn {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    padding: 6px 12px;
+    border: none;
+    border-radius: 4px;
+    background: #555;
+    color: white;
+    cursor: pointer;
+    font-size: 14px;
+    transition: background 0.2s;
+  }
+  .undo-btn:hover:not(:disabled), .redo-btn:hover:not(:disabled) {
+    background: #666;
+  }
+  .undo-btn:disabled, .redo-btn:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
   }
   .content{
     height: calc(100% - 60px);
